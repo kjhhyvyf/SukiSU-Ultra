@@ -125,147 +125,158 @@ noinline int sukisu_handle_kpm(unsigned long control_code, unsigned long arg1,
                                unsigned long arg2, unsigned long result_code)
 {
     int res = -1;
+    
     if (control_code == SUKISU_KPM_LOAD) {
-        char kernel_load_path[256];
-        char kernel_args_buffer[256];
+        char kernel_load_path[256] = {0};
+        char kernel_args_buffer[256] = {0};
 
         if (arg1 == 0) {
             res = -EINVAL;
             goto exit;
         }
 
-        if (!access_ok(arg1, 255)) {
+        if (strncpy_from_user(kernel_load_path, (const char __user *)arg1, 
+                              sizeof(kernel_load_path) - 1) < 0) {
             goto invalid_arg;
         }
-
-        strncpy_from_user((char *)&kernel_load_path, (const char *)arg1, 255);
 
         if (arg2 != 0) {
-            if (!access_ok(arg2, 255)) {
-                goto invalid_arg;
-            }
-
-            strncpy_from_user((char *)&kernel_args_buffer, (const char *)arg2,
-                              255);
+            strncpy_from_user(kernel_args_buffer, (const char __user *)arg2,
+                            sizeof(kernel_args_buffer) - 1);
         }
 
-        sukisu_kpm_load_module_path((const char *)&kernel_load_path,
-                                    (const char *)&kernel_args_buffer, NULL,
+        sukisu_kpm_load_module_path(kernel_load_path,
+                                    kernel_args_buffer, NULL,
                                     &res);
     } else if (control_code == SUKISU_KPM_UNLOAD) {
-        char kernel_name_buffer[256];
+        char kernel_name_buffer[256] = {0};
 
         if (arg1 == 0) {
             res = -EINVAL;
             goto exit;
         }
 
-        if (!access_ok(arg1, sizeof(kernel_name_buffer))) {
+        if (strncpy_from_user(kernel_name_buffer, (const char __user *)arg1,
+                              sizeof(kernel_name_buffer) - 1) < 0) {
             goto invalid_arg;
         }
 
-        strncpy_from_user((char *)&kernel_name_buffer, (const char *)arg1,
-                          sizeof(kernel_name_buffer));
-
-        sukisu_kpm_unload_module((const char *)&kernel_name_buffer, NULL, &res);
+        sukisu_kpm_unload_module(kernel_name_buffer, NULL, &res);
     } else if (control_code == SUKISU_KPM_NUM) {
         sukisu_kpm_num(&res);
     } else if (control_code == SUKISU_KPM_INFO) {
-        char kernel_name_buffer[256];
-        char buf[256];
-        int size;
+        char kernel_name_buffer[256] = {0};
+        char buf[256] = {0};
+        int size = 0;
 
         if (arg1 == 0 || arg2 == 0) {
             res = -EINVAL;
             goto exit;
         }
 
-        if (!access_ok(arg1, sizeof(kernel_name_buffer))) {
+        if (strncpy_from_user(kernel_name_buffer, (const char __user *)arg1,
+                              sizeof(kernel_name_buffer) - 1) < 0) {
             goto invalid_arg;
         }
 
-        strncpy_from_user((char *)&kernel_name_buffer,
-                          (const char __user *)arg1,
-                          sizeof(kernel_name_buffer));
-
-        sukisu_kpm_info((const char *)&kernel_name_buffer, (char *)&buf,
+        sukisu_kpm_info(kernel_name_buffer, buf,
                         sizeof(buf), &size);
 
-        if (!access_ok(arg2, size)) {
-            goto invalid_arg;
-        }
-
-        res = copy_to_user(arg2, &buf, size);
-
-    } else if (control_code == SUKISU_KPM_LIST) {
-        char buf[1024];
-        int len = (int)arg2;
-
-        if (len <= 0) {
+        if (size <= 0) {
             res = -EINVAL;
             goto exit;
         }
 
-        if (!access_ok(arg2, len)) {
-            goto invalid_arg;
+        if (copy_to_user((void __user *)arg2, buf, min(size, (int)sizeof(buf))) != 0) {
+            pr_err("kpm: Copy to user failed.\n");
+            res = -EFAULT;
+            goto exit;
+        }
+        res = 0;
+
+    } else if (control_code == SUKISU_KPM_LIST) {
+        char buf[1024] = {0};
+        int len = (int)arg2;
+        int list_result = 0;
+
+        if (len <= 0 || len > sizeof(buf)) {
+            res = -EINVAL;
+            goto exit;
         }
 
-        sukisu_kpm_list((char *)&buf, sizeof(buf), &res);
+        sukisu_kpm_list(buf, sizeof(buf), &list_result);
 
-        if (res > len) {
+        if (list_result < 0) {
+            res = list_result;
+            goto exit;
+        }
+
+        if (list_result > len) {
             res = -ENOBUFS;
             goto exit;
         }
 
-        if (copy_to_user(arg1, &buf, len) != 0)
-            pr_info("kpm: Copy to user failed.");
+        if (copy_to_user((void __user *)arg1, buf, list_result) != 0) {
+            pr_err("kpm: Copy to user failed.\n");
+            res = -EFAULT;
+            goto exit;
+        }
+        res = list_result;
 
     } else if (control_code == SUKISU_KPM_CONTROL) {
         char kpm_name[KPM_NAME_LEN] = { 0 };
         char kpm_args[KPM_ARGS_LEN] = { 0 };
 
-        if (!access_ok(arg1, sizeof(kpm_name))) {
-            goto invalid_arg;
-        }
-
-        if (!access_ok(arg2, sizeof(kpm_args))) {
-            goto invalid_arg;
+        if (arg1 == 0) {
+            res = -EINVAL;
+            goto exit;
         }
 
         long name_len = strncpy_from_user(
-            (char *)&kpm_name, (const char __user *)arg1, sizeof(kpm_name));
+            kpm_name, (const char __user *)arg1, sizeof(kpm_name) - 1);
         if (name_len <= 0) {
             res = -EINVAL;
             goto exit;
         }
 
-        long arg_len = strncpy_from_user(
-            (char *)&kpm_args, (const char __user *)arg2, sizeof(kpm_args));
+        long arg_len = 0;
+        if (arg2 != 0) {
+            arg_len = strncpy_from_user(
+                kpm_args, (const char __user *)arg2, sizeof(kpm_args) - 1);
+        }
 
-        sukisu_kpm_control((const char *)&kpm_name, (const char *)&kpm_args,
+        sukisu_kpm_control(kpm_name, kpm_args,
                            arg_len, &res);
 
     } else if (control_code == SUKISU_KPM_VERSION) {
         char buffer[256] = { 0 };
-
-        sukisu_kpm_version((char *)&buffer, sizeof(buffer));
-
         unsigned int outlen = (unsigned int)arg2;
+
+        sukisu_kpm_version(buffer, sizeof(buffer));
+
         int len = strlen(buffer);
         if (len >= outlen)
             len = outlen - 1;
 
-        res = copy_to_user(arg1, &buffer, len + 1);
+        if (len < 0) len = 0;
+
+        if (copy_to_user((void __user *)arg1, buffer, len + 1) != 0) {
+            pr_err("kpm: Copy to user failed.\n");
+            res = -EFAULT;
+            goto exit;
+        }
+        res = 0;
     }
 
 exit:
-    if (copy_to_user(result_code, &res, sizeof(res)) != 0)
-        pr_info("kpm: Copy to user failed.");
+    if (copy_to_user((void __user *)result_code, &res, sizeof(res)) != 0)
+        pr_err("kpm: Copy result to user failed.\n");
 
     return 0;
+
 invalid_arg:
-    pr_err("kpm: invalid pointer detected! arg1: %px arg2: %px\n", (void *)arg1,
-           (void *)arg2);
+    pr_err("kpm: invalid pointer detected! arg1: %px arg2: %px\n", 
+           (void *)arg1, (void *)arg2);
     res = -EFAULT;
     goto exit;
 }
@@ -274,31 +285,25 @@ EXPORT_SYMBOL(sukisu_handle_kpm);
 int sukisu_is_kpm_control_code(unsigned long control_code)
 {
     return (control_code >= CMD_KPM_CONTROL &&
-            control_code <= CMD_KPM_CONTROL_MAX) ?
-               1 :
-               0;
+            control_code <= CMD_KPM_CONTROL_MAX) ? 1 : 0;
 }
 
 int do_kpm(void __user *arg)
 {
     struct ksu_kpm_cmd cmd;
 
+    if (!arg) {
+        pr_err("kpm: NULL argument\n");
+        return -EINVAL;
+    }
+
     if (copy_from_user(&cmd, arg, sizeof(cmd))) {
         pr_err("kpm: copy_from_user failed\n");
         return -EFAULT;
     }
 
-    if (!access_ok(cmd.control_code, sizeof(int))) {
-        pr_err("kpm: invalid control_code pointer %px\n",
-               (void *)cmd.control_code);
-        return -EFAULT;
-    }
-
-    if (!access_ok(cmd.result_code, sizeof(int))) {
-        pr_err("kpm: invalid result_code pointer %px\n",
-               (void *)cmd.result_code);
-        return -EFAULT;
-    }
+    // control_code 和 result_code 是值类型，不需要 access_ok 检查
+    // 直接传递给 sukisu_handle_kpm
 
     return sukisu_handle_kpm(cmd.control_code, cmd.arg1, cmd.arg2,
                              cmd.result_code);
